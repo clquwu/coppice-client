@@ -1,0 +1,25 @@
+name: check
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [pr/09-index-message-revision]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: rustup toolchain install 1.89 --profile minimal --component rustfmt,clippy && rustup default 1.89
+      - run: python3 tools/check_engine_origin.py
+        if: startsWith(matrix.ref, 'pr/10')
+      - run: cargo test --locked --workspace --all-features --all-targets --no-fail-fast
+      - if: always()
+        run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+      - if: always()
+        run: cargo fmt --all -- --check
