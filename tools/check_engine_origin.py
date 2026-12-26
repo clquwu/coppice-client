@@ -11,7 +11,7 @@ EXPECTED_CHANGES = {
     "src/storage/sqlite.rs", "src/storage/sqlite/sections.rs", "tests/sqlite.rs",
     "src/history.rs", "src/ratchet.rs", "native/keychain.m",
     "src/network.rs", "src/concealed/proxy.rs", "tests/network.rs",
-    "src/transport.rs", "src/replication.rs", "tests/driver.rs",
+    "src/transport.rs", "src/replication.rs", "tests/driver.rs", "tests/flows.rs",
     "src/replication/sqlite.rs",
     "src/crypto.rs", "src/crypto/oqs.rs", "src/directory.rs", "native/bridge.c",
     "src/governance.rs", "src/shared.rs", "src/authority.rs", "src/inventory.rs", "src/inventory/durable.rs", "src/client/tests.rs", "src/bootstrap.rs",

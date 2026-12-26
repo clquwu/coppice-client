@@ -351,3 +351,54 @@ fn an_offer_from_a_slightly_fast_clock_is_accepted() {
     offer.verify(&statement, 1999).unwrap();
     assert!(offer.verify(&statement, 2000).is_err());
 }
+
+#[test]
+fn a_corrected_clock_allows_introductions_again() {
+    let (_, alice, a) = user(40);
+    let (_, bob, b) = user(41);
+    let me = IntroductionAccount::new(&alice, &a).unwrap();
+    let peer = IntroductionAccount::new(&bob, &b).unwrap();
+    let mut out = IntroductionInbox::create(FaultStore::default(), me).unwrap();
+    let store = FaultStore::default();
+    let mut inbox = IntroductionInbox::create(store.clone(), peer).unwrap();
+    const NOW: u64 = 1_000_000;
+    let year = 365 * 86_400;
+
+    // Bob's clock is a year ahead, and so is the offer that he makes.
+    let ahead = inbox.offers_to_publish(peer, 1, NOW + year).unwrap();
+    inbox.published(peer, 0, ahead[0].offer.id(&b)).unwrap();
+    assert!(ahead[0].offer.verify(&b, NOW).is_err());
+    drop(inbox);
+
+    // A small step back changes nothing.
+    let mut inbox = IntroductionInbox::open(store, peer).unwrap();
+    assert!(inbox
+        .offers_to_publish(peer, 1, NOW + year - 300)
+        .unwrap()
+        .is_empty());
+
+    // Once the clock is right, a usable offer takes the place of the other.
+    let offers = inbox.offers_to_publish(peer, 1, NOW).unwrap();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].previous, Some(ahead[0].offer.id(&b)));
+    assert_eq!(offers[0].offer.issued, NOW);
+
+    // The same holds for the clock of the one who writes.
+    let message = || IntroductionMessage {
+        operation: [32; 32],
+        expires: NOW + 1000,
+        body: b"private application record",
+    };
+    let offer = &offers[0].offer;
+    assert!(out.send(me, &b, offer, message(), NOW + year).is_err());
+    let packet = out.send(me, &b, offer, message(), NOW).unwrap();
+    let opened = inbox.receive(peer, &a, &packet, NOW + 1).unwrap();
+    assert_eq!(opened.body.as_slice(), message().body);
+
+    // The time does not decide whether an introduction can be opened twice.
+    let receipt = packet.receipt(&a);
+    inbox
+        .retire(peer, 0, offer.id(&b), Some(receipt), NOW + 2)
+        .unwrap();
+    assert!(inbox.receive(peer, &a, &packet, NOW - 1000).is_err());
+}

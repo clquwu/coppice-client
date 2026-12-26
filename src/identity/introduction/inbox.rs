@@ -9,6 +9,9 @@ use crate::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+/// How far time can step back without being taken for a corrected clock, in seconds.
+const MAX_HELD_TIME: u64 = 300;
+
 /// Durable receiving state. An accepted envelope can be recovered until the
 /// application commits its own review or rejection and finishes the receipt.
 #[derive(Clone, Serialize, Deserialize)]
@@ -33,9 +36,9 @@ pub enum IntroductionState {
         /// Local time of first authenticated consumption.
         accepted_at: u64,
     },
-    /// The plaintext was handled and erased, or an unused offer expired.
+    /// The plaintext was handled and erased, or an unused offer became unusable.
     Retired {
-        /// Original envelope receipt, or None for an unused expired offer.
+        /// Original envelope receipt, or None for an unused offer.
         #[serde(with = "optional_id")]
         receipt: Option<Id>,
     },
@@ -104,6 +107,15 @@ fn put(key: String, value: Option<Zeroizing<Vec<u8>>>) -> Change {
     Change { key, value }
 }
 
+fn put_seconds(key: &str, value: u64) -> Change {
+    let bytes = Zeroizing::new(value.to_be_bytes().to_vec());
+    put(key.into(), Some(bytes))
+}
+/// Expired, or issued while this device's clock was far ahead, so that others refuse it.
+fn unusable(offer: &IntroductionOffer, now: u64) -> bool {
+    now >= offer.expires || offer.issued > now.saturating_add(MAX_HELD_TIME)
+}
+
 /// An account-device-scoped inbox over an independent witnessed store. A
 /// single commit replaces a consumed private key with the accepted plaintext.
 pub struct IntroductionInbox<S: Store> {
@@ -133,22 +145,25 @@ impl<S: Store> IntroductionInbox<S> {
         }
         Ok(())
     }
+    /// Time never runs backwards by a small step. A larger one means that the device's clock was
+    /// wrong before and has been corrected. Holding on to the wrong time would refuse every offer
+    /// until that date. One-use keys, not time, keep an introduction from being opened twice.
     fn time(&mut self, now: u64) -> Result<u64> {
-        let (revision, bytes) = self.records.read("clock")?;
-        let prior = match bytes {
+        let (revision, prior) = self.seconds("clock")?;
+        if now <= prior && prior - now <= MAX_HELD_TIME {
+            return Ok(prior);
+        }
+        self.records
+            .apply(revision, vec![put_seconds("clock", now)])?;
+        Ok(now)
+    }
+    fn seconds(&self, key: &str) -> Result<(u64, u64)> {
+        let (revision, bytes) = self.records.read(key)?;
+        let value = match bytes {
             None => 0,
             Some(v) => u64::from_be_bytes(v.as_slice().try_into().map_err(|_| Error::State)?),
         };
-        if now > prior {
-            self.records.apply(
-                revision,
-                vec![put(
-                    "clock".into(),
-                    Some(Zeroizing::new(now.to_be_bytes().to_vec())),
-                )],
-            )?;
-        }
-        Ok(now.max(prior))
+        Ok((revision, value))
     }
     /// Retain each independently observed peer revision, including removals.
     /// Recover deleted devices, gaps or forks only through verified account history.
@@ -325,7 +340,7 @@ impl<S: Store> IntroductionInbox<S> {
             if let Some(active) = &row {
                 match active.state {
                     IntroductionState::Received { .. } => continue,
-                    IntroductionState::Offered if now < active.offer.expires => {
+                    IntroductionState::Offered if !unusable(&active.offer, now) => {
                         if !active.published {
                             due.push(active.clone());
                         }
@@ -492,6 +507,10 @@ impl<S: Store> IntroductionInbox<S> {
                 .verify_authorities(local.statement, recipient, offer, now)?;
             return Ok(saved.envelope);
         }
+        // Its journal entry may be gone, even if the clock has been set back since.
+        if message.expires <= self.seconds("forgotten")?.1 {
+            return Err(Error::Unauthorized);
+        }
         let mut envelope = IntroductionEnvelope {
             sender: local.session.account_id(),
             device: local.session.authorization().id(),
@@ -639,8 +658,9 @@ impl<S: Store> IntroductionInbox<S> {
             state: row.state,
         })
     }
-    /// Finish an exact handled receipt, or explicitly retire an expired, unused
-    /// offer with no receipt. A late acknowledgment cannot erase a newer offer.
+    /// Finish an exact handled receipt, or explicitly retire an unused offer with
+    /// no receipt that expired or was issued while the clock was far ahead. A late
+    /// acknowledgment cannot erase a newer offer.
     pub fn retire(
         &mut self,
         local: IntroductionAccount<'_>,
@@ -657,7 +677,7 @@ impl<S: Store> IntroductionInbox<S> {
             return Err(Error::Conflict);
         }
         let erase = match row.state {
-            IntroductionState::Offered if receipt.is_none() && now >= row.offer.expires => {
+            IntroductionState::Offered if receipt.is_none() && unusable(&row.offer, now) => {
                 format!("key.{slot}")
             }
             IntroductionState::Received { receipt: saved, .. } if receipt == Some(saved) => {
@@ -728,7 +748,11 @@ impl<S: Store> IntroductionInbox<S> {
             if saved.envelope.receipt(local.statement) != receipt || saved.envelope.expires > now {
                 return Err(Error::Conflict);
             }
-            self.records.apply(revision, vec![put(key, None)])?;
+            let forgotten = saved.envelope.expires.max(self.seconds("forgotten")?.1);
+            self.records.apply(
+                revision,
+                vec![put(key, None), put_seconds("forgotten", forgotten)],
+            )?;
         }
         Ok(())
     }
@@ -746,6 +770,9 @@ impl<S: Store> IntroductionInbox<S> {
         let mut cursor = None;
         let mut revision = None;
         let mut changes = vec![];
+        let mut forgotten = self.seconds("forgotten")?.1;
+        // One change is for the latest deadline.
+        const BATCH: usize = crate::records::MAX_CHANGES - 1;
         loop {
             let page = self
                 .records
@@ -754,19 +781,21 @@ impl<S: Store> IntroductionInbox<S> {
             for entry in page.records {
                 let saved: Outbound = decode(&entry.value)?;
                 if saved.envelope.expires <= cutoff {
+                    forgotten = forgotten.max(saved.envelope.expires);
                     changes.push(put(entry.key, None));
                 }
-                if changes.len() == crate::records::MAX_CHANGES {
+                if changes.len() == BATCH {
                     break;
                 }
             }
             cursor = page.next;
-            if cursor.is_none() || changes.len() == crate::records::MAX_CHANGES {
+            if cursor.is_none() || changes.len() == BATCH {
                 break;
             }
         }
         let count = changes.len();
         if count > 0 {
+            changes.push(put_seconds("forgotten", forgotten));
             self.records.apply(revision.ok_or(Error::State)?, changes)?;
         }
         Ok(count)
