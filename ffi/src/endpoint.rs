@@ -841,7 +841,7 @@ impl<K: KeyStore, T: Transport, A: MembershipService> Endpoint<K, T, A> {
             authority,
             DriverOptions {
                 operations: 256,
-                mailbox_page: 16,
+                mailbox_page: 32,
                 upload_records: 256,
                 sync_before_send,
                 ..DriverOptions::default()

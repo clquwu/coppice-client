@@ -68,8 +68,8 @@ pub struct DriverReport {
     pub unavailable: Vec<Fetch>,
     /// Canonical API traffic incurred by this step.
     pub io: IoStats,
-    /// This poll filled its bounded mailbox page. Schedule another poll even when every
-    /// record was an already-seen retry and `events` is empty. False does not promise
+    /// This poll filled its bounded mailbox page, by records or by bytes. Schedule another
+    /// poll even when every record was an already-seen retry and `events` is empty. False does not promise
     /// future delivery; asynchronous hosts must still poll when new traffic may arrive.
     pub mailbox_more: bool,
 }
@@ -632,7 +632,10 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
         if page.items.len() > self.options.mailbox_page || page.next_cursor < after {
             return Err(Error::Malformed);
         }
-        report.mailbox_more = page.items.len() == self.options.mailbox_page;
+        // A replica also ends a page before the record that would exceed the wire limit.
+        let bytes: usize = page.items.iter().map(|i| i.bytes.len()).sum();
+        report.mailbox_more =
+            page.items.len() == self.options.mailbox_page || bytes > crate::codec::MAX_WIRE / 2;
         let mut previous = after;
         Self::account(
             report,

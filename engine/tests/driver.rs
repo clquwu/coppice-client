@@ -1633,3 +1633,27 @@ fn a_poll_that_finds_nothing_saves_nothing() {
     assert!(revision(&ds[1]) > before);
     assert_eq!(ds[1].client().storage().messages().len(), 2);
 }
+
+#[test]
+fn a_page_that_large_records_end_early_reports_more_mailbox_work() {
+    let (mut ds, _, _) = devices(2);
+    let ids = ds
+        .iter()
+        .map(|d| d.client().device_id().unwrap())
+        .collect::<Vec<_>>();
+    provision(&mut ds, ids[0]);
+    ds[0].change_members(&ids, Policy::None).unwrap();
+    ds[1].sync().unwrap();
+    for n in 0..12 {
+        ds[0].send(&vec![n; 1_000_000]).unwrap();
+    }
+    let first = ds[1].poll().unwrap();
+    assert!(ds[1].client().storage().messages().len() < 12);
+    assert!(first.mailbox_more);
+    for _ in 0..12 {
+        if !ds[1].poll().unwrap().mailbox_more {
+            break;
+        }
+    }
+    assert_eq!(ds[1].client().storage().messages().len(), 12);
+}

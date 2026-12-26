@@ -3,7 +3,8 @@
 The high-level entry point is `connect_protected(client, delivery_provider,
 delivery_route, owner_provider, owner_route, contact, options)`. It returns a
 `ProtectedDriver`: use the ordinary `send`, `poll`, `sync`, membership, history and
-attachment methods. `DriverReport::mailbox_more` reports that a poll filled its bounded mailbox page.
+attachment methods. `DriverReport::mailbox_more` reports that a poll filled its bounded mailbox page,
+either by records or because large records reached the wire limit.
 Schedule another poll when it is true, including when `events` is empty because
 all records were already seen after failover. False is not a promise that an
 adversarial server has no more data; hosts still schedule future polling. Explicit
