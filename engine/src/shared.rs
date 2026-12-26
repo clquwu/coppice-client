@@ -31,6 +31,16 @@ impl<K: Ord + Clone, V: Clone> Map<K, V> {
     pub fn insert(&mut self, k: K, v: impl Into<V>) -> Option<V> {
         Arc::make_mut(&mut self.0).insert(k, v.into())
     }
+    /// Leaves a shared map alone when it doesn't have the key, instead of copying it first.
+    pub fn remove<Q: Ord + ?Sized>(&mut self, k: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        if !self.0.contains_key(k) {
+            return None;
+        }
+        Arc::make_mut(&mut self.0).remove(k)
+    }
     pub fn into_values(self) -> std::collections::btree_map::IntoValues<K, V> {
         Arc::unwrap_or_clone(self.0).into_values()
     }
@@ -255,5 +265,21 @@ impl<T: Clone> From<Value<Vec<T>>> for Vec<T> {
 impl<K: Ord, V> Map<K, V> {
     pub(crate) fn weak(&self) -> std::sync::Weak<BTreeMap<K, V>> {
         Arc::downgrade(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_missing_key_copies_nothing() {
+        let first: Map<u8, u8> = [(1, 1), (2, 2)].into();
+        let mut second = first.clone();
+        assert_eq!(second.remove(&3), None);
+        assert!(second.same_allocation(&first));
+        assert_eq!(second.remove(&2), Some(2));
+        assert!(!second.same_allocation(&first));
+        assert_eq!((first.len(), second.len()), (2, 1));
     }
 }

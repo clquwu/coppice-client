@@ -14,7 +14,7 @@ EXPECTED_CHANGES = {
     "src/transport.rs", "src/replication.rs", "tests/driver.rs",
     "src/replication/sqlite.rs",
     "src/crypto.rs", "src/crypto/oqs.rs", "src/directory.rs", "native/bridge.c",
-    "src/governance.rs", "src/authority.rs", "src/inventory.rs", "src/inventory/durable.rs", "src/client/tests.rs", "src/bootstrap.rs",
+    "src/governance.rs", "src/shared.rs", "src/authority.rs", "src/inventory.rs", "src/inventory/durable.rs", "src/client/tests.rs", "src/bootstrap.rs",
 }
 EXPECTED_ADDITIONS = {"src/client/send_operations.rs", "tests/send_recovery.rs", "native/seeded_falcon.c", "src/client/enrollment_receipts.rs", "src/client/inventory_operations.rs", "src/introduction.rs", "src/governance/host.rs", "src/governance/child.rs", "src/governance/document.rs"}
 original = json.loads((ROOT / "engine-origin.json").read_text())["files"]

@@ -2941,12 +2941,12 @@ impl State {
         let mut attempts = 0;
         for _ in 0..bound {
             let mut progress = false;
-            let pending: Vec<_> = self
-                .pending
-                .iter()
-                .map(|(id, r)| (*id, r.clone()))
-                .collect();
-            for (id, r) in pending {
+            let pending: Vec<_> = self.pending.keys().copied().collect();
+            for id in pending {
+                // One at a time, because the queue can hold megabytes.
+                let Some(r) = self.pending.get(&id).cloned() else {
+                    continue;
+                };
                 let cost = self.record_work(&r);
                 if cost > budget.saturating_sub(attempts) {
                     events.push(Event::WorkRemaining);
