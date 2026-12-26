@@ -339,6 +339,9 @@ pub enum Command {
         era: Identifier,
     },
     Flush,
+    Tick {
+        seconds: u64,
+    },
     RefreshKeys,
     LocalMembership,
     ObservedMembership,
@@ -1370,6 +1373,10 @@ impl<K: KeyStore, T: Transport, A: MembershipService> Endpoint<K, T, A> {
                 json!({})
             }
             Command::Flush => report(self.driver.flush()?),
+            Command::Tick { seconds } => {
+                self.driver.client_mut().tick(seconds)?;
+                json!({})
+            }
             Command::RefreshKeys => {
                 let (id, r) = self.driver.refresh_keys()?;
                 json!({"id":Identifier(id),"report":report(r)})

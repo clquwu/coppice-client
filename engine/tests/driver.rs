@@ -1607,3 +1607,29 @@ fn a_full_page_of_seen_records_still_reports_more_mailbox_work() {
     assert!(drained);
     assert_eq!(ds[1].client().storage().messages().len(), 2);
 }
+#[test]
+fn a_poll_that_finds_nothing_saves_nothing() {
+    let (mut ds, _, _) = devices(2);
+    let ids = ds
+        .iter()
+        .map(|d| d.client().device_id().unwrap())
+        .collect::<Vec<_>>();
+    provision(&mut ds, ids[0]);
+    ds[0].change_members(&ids, Policy::None).unwrap();
+    ds[1].sync().unwrap();
+    ds[0].send(b"one").unwrap();
+    for _ in 0..4 {
+        ds[1].poll().unwrap();
+    }
+    assert_eq!(ds[1].client().storage().messages().len(), 1);
+    let revision = |d: &Device| d.client().storage().load().unwrap().unwrap().revision;
+    let before = revision(&ds[1]);
+    for _ in 0..3 {
+        ds[1].poll().unwrap();
+    }
+    assert_eq!(revision(&ds[1]), before);
+    ds[0].send(b"two").unwrap();
+    ds[1].poll().unwrap();
+    assert!(revision(&ds[1]) > before);
+    assert_eq!(ds[1].client().storage().messages().len(), 2);
+}

@@ -3772,6 +3772,18 @@ fn ffi_purge_message_and_through_preserve_cursors_and_protocol_state() {
 }
 
 #[test]
+fn ffi_tick_only_goes_forward() {
+    let _serial = SERIAL.lock().unwrap();
+    let f = Fixture::new();
+    let a = f.opened(f.create(0, json!({"kind":"group"})));
+    ok(a, json!({"op":"tick","seconds":100}));
+    ok(a, json!({"op":"tick","seconds":100}));
+    assert_ne!(call(a, json!({"op":"tick","seconds":99})).0, 0);
+    ok(a, json!({"op":"tick","seconds":2_000}));
+    close(a);
+}
+
+#[test]
 fn extensionless_database_paths_do_not_self_lock_against_lease() {
     let _serial = SERIAL.lock().unwrap();
     let f = Fixture::new();

@@ -5127,8 +5127,13 @@ impl<S: Store> Client<S> {
             return self.acknowledge_mailbox(cursor);
         }
         let (rev, mut s) = self.load()?;
-        if cursor < *s.mailbox_cursors.get(&stream).unwrap_or(&0) {
+        let known = *s.mailbox_cursors.get(&stream).unwrap_or(&0);
+        if cursor < known {
             return Err(Error::Conflict);
+        }
+        // Most polls find nothing new, and a save also moves the rollback witness.
+        if cursor == known {
+            return Ok(());
         }
         s.mailbox_cursors.insert(stream, cursor);
         self.save(rev, &s)
@@ -5137,6 +5142,9 @@ impl<S: Store> Client<S> {
         let (rev, mut s) = self.load()?;
         if cursor < s.mailbox_cursor {
             return Err(Error::Conflict);
+        }
+        if cursor == s.mailbox_cursor {
+            return Ok(());
         }
         s.mailbox_cursor = cursor;
         self.save(rev, &s)

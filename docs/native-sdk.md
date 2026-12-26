@@ -534,6 +534,7 @@ the pending proposal is gone succeeds.
 | `send_operation` | `sequence` and optional expected `bytes` → persisted receipt, or null if absent. When reconciling a draft, always supply its exact bytes: an existing intent with different content conflicts. This read never prepares, uploads or advances counters. Retired sequences are refused. |
 | `abandon_send` | Permanently abandon a `sequence` only before ciphertext commitment. |
 | `retire_sends` | Inclusive `through` watermark after the host durably resolves every earlier draft, including host-only cancellations with no SDK intent. Pending preparations/uploads refuse retirement. Unused covered sequences are permanently burned; repeating an earlier watermark is idempotent. |
+| `tick` | Pass `seconds` from a clock that only goes forward, also across restarts. Keys kept for messages that never arrived are deleted after 30 minutes. Keys from before the first `tick` count as kept since 0. An earlier time than before is refused. |
 | `sync`, `poll`, `retry`, `flush`, `refresh_keys` | Bounded driver work/report. Schedule more work when reported; every network callback has a host deadline. |
 | `retained_eras`, `forget_era` | List past eras, oldest first, with the `limit`, and permanently abandon one by `era` ID. At the limit neither entering nor creating another era is possible, so poll until `mailbox_more` is false and then forget the oldest one in time. |
 | `receive` | Opaque network `bytes` → verified engine processing/report. |
