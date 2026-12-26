@@ -11,7 +11,8 @@ const WAKE_RETENTION_SECONDS: u64 = 86400;
 /// Tombstones kept before the longest-retired ones are forgotten.
 const MAX_TOMBSTONES: u64 = 1_000_000;
 const CLOCK: &str = "SELECT stamp FROM replica_clock WHERE singleton=1";
-const LOOKUP_IDS: &str = "SELECT id FROM replica_objects WHERE grp=?1 AND id=?2 UNION SELECT o.id FROM replica_indexes i JOIN replica_objects o ON o.id=i.id WHERE i.grp=?1 AND i.selector=?2 AND o.grp=?1 ORDER BY id LIMIT 4097";
+/// Oldest first: whoever sees a selector can only add claims to it afterwards.
+const LOOKUP_IDS: &str = "SELECT id,accepted,rowid FROM replica_objects WHERE grp=?1 AND id=?2 UNION SELECT o.id,o.accepted,o.rowid FROM replica_indexes i JOIN replica_objects o ON o.id=i.id WHERE i.grp=?1 AND i.selector=?2 AND o.grp=?1 ORDER BY 2,3";
 fn storage(e: impl std::fmt::Display) -> Error {
     Error::Storage(e.to_string())
 }
@@ -634,6 +635,20 @@ impl ReplicaStore for SqliteReplicaStore {
         .transpose()
     }
     fn lookup(&self, group: Id, selector: Id) -> Result<Vec<Vec<u8>>> {
+        // A record's own ID is a hash of its bytes, so nothing else can be the answer to it.
+        let exact: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT id FROM replica_objects WHERE grp=?1 AND cipher=?2 LIMIT 1",
+                params![group.as_slice(), selector.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage)?;
+        if let Some(key) = exact {
+            let found = self.object(id(key)?)?.ok_or(Error::State)?;
+            return Ok(vec![found.publication.bytes]);
+        }
         let mut statement = self.db.prepare(LOOKUP_IDS).map_err(storage)?;
         let ids = statement
             .query_map(params![group.as_slice(), selector.as_slice()], |r| {
@@ -650,8 +665,10 @@ impl ReplicaStore for SqliteReplicaStore {
                 .publication;
             if seen.insert(p.ciphertext) {
                 bytes += p.bytes.len() + 4;
+                // Anybody with the group's capability can add matches. Too many of them must not
+                // hide the ones that were there before.
                 if result.len() >= 4096 || bytes > MAX_WIRE - 4 {
-                    return Err(Error::Limit);
+                    break;
                 }
                 result.push(p.bytes)
             }
@@ -844,6 +861,65 @@ mod query_tests {
                 || s.contains("SCAN replica_objects")),
             "{details:?}"
         );
+    }
+
+    #[test]
+    fn a_flood_of_matches_does_not_hide_a_record() {
+        let group = [1; 32];
+        let publication = |selector: Id| {
+            let mut r = crate::model::Record::new(group, 1, [0; 32], crypto::random());
+            r.first = vec![0; 16];
+            Publication {
+                group,
+                ciphertext: r.id(),
+                selector,
+                mailbox: None,
+                dependencies: Vec::new(),
+                retention: None,
+                bytes: r.encode(),
+            }
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flood");
+        let store = SqliteReplicaStore::open(&path).unwrap();
+        let insert = |p: &Publication, accepted: i64| {
+            let key = p.id();
+            store
+                .db
+                .execute(
+                    "INSERT INTO replica_objects(id,grp,cipher,body,accepted) VALUES(?1,?2,?3,?4,?5)",
+                    params![key.as_slice(), group.as_slice(), p.ciphertext.as_slice(), p.encode(), accepted],
+                )
+                .unwrap();
+            for selector in [p.ciphertext, p.selector] {
+                store
+                    .db
+                    .execute(
+                        "INSERT OR IGNORE INTO replica_indexes(grp,selector,id) VALUES(?1,?2,?3)",
+                        params![group.as_slice(), selector.as_slice(), key.as_slice()],
+                    )
+                    .unwrap();
+            }
+        };
+        let discovery = [7; 32];
+        let genuine = publication(discovery);
+        store.db.execute_batch("BEGIN").unwrap();
+        insert(&genuine, 5);
+        for n in 0..4097 {
+            // Half of them in the same second.
+            insert(&publication(discovery), 5 + n % 2);
+            insert(&publication(genuine.ciphertext), 5);
+        }
+        store.db.execute_batch("COMMIT").unwrap();
+        drop(store);
+        let store = SqliteReplicaStore::open(&path).unwrap();
+        // By its own ID there is only one answer.
+        let exact = store.lookup(group, genuine.ciphertext).unwrap();
+        assert!(exact == [genuine.bytes.clone()]);
+        // By a selector it comes before everything that was added later.
+        let found = store.lookup(group, discovery).unwrap();
+        assert_eq!(found.len(), 4096);
+        assert!(found[0] == genuine.bytes);
     }
 
     #[test]
