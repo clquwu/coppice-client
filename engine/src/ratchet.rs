@@ -104,6 +104,9 @@ impl Lane {
         if header.counter < self.next {
             return Err(Error::Replay);
         }
+        if header.counter == u64::MAX {
+            return Err(Error::Malformed);
+        }
         let gap = header.counter - self.next;
         if gap > limit as u64 || self.skipped.len() + gap as usize > limit {
             return Err(Error::Limit);
@@ -220,9 +223,12 @@ impl Session {
                 return Err(Error::Conflict);
             }
         } else {
-            let end = u.final_counter.checked_add(1).ok_or(Error::Limit)?;
-            if end < lane.next
-                || end - lane.next > limit as u64
+            // Waiting for more messages can't make either of these valid.
+            let end = u.final_counter.checked_add(1).ok_or(Error::Malformed)?;
+            if end < lane.next {
+                return Err(Error::Conflict);
+            }
+            if end - lane.next > limit as u64
                 || lane.skipped.len() + (end - lane.next) as usize > limit
             {
                 return Err(Error::Limit);

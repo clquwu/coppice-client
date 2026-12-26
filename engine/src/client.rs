@@ -2679,9 +2679,15 @@ impl<S: Store> Client<S> {
                 Ok(r)
             }) {
                 Ok(record) => record,
-                Err(Error::Crypto | Error::Malformed | Error::Unauthorized | Error::Conflict)
-                    if reject_bad =>
-                {
+                // `Limit` here means a length that doesn't fit in the record. The batch itself is
+                // already bounded.
+                Err(
+                    Error::Crypto
+                    | Error::Malformed
+                    | Error::Unauthorized
+                    | Error::Conflict
+                    | Error::Limit,
+                ) if reject_bad => {
                     events.push(Event::Rejected {
                         id: crypto::hash(b"rejected delivery", &[bytes]),
                         reason: "record authentication/context rejected".into(),

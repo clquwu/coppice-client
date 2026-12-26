@@ -1478,3 +1478,75 @@ fn wrap_parallel_cover_preserves_order_proofs_decryption_and_errors() {
         Err(Error::State)
     ));
 }
+
+#[test]
+fn updates_that_can_never_apply_do_not_fill_the_queue() {
+    let (mut client, _, out) = pending_genesis(MemoryStore::default());
+    install(&mut client, &out);
+    for text in [b"first", b"other"] {
+        client.encrypt(text).unwrap();
+    }
+    let s = client.load().unwrap().1;
+    let session = s.session.as_ref().unwrap();
+    let era = session.checkpoint.id();
+    let lane = &session.lanes[&s.identity.id];
+    assert_eq!(lane.next, 2);
+    // Correctly signed by a member. The first counter overflows, the second one is in the past.
+    let forged = |final_counter| {
+        let mut update = Update {
+            era,
+            sender: s.identity.id,
+            generation: lane.generation + 1,
+            predecessor: lane.update,
+            final_counter,
+            empty: 0,
+            contributions: vec![[1; 32]],
+            nonce: crypto::random(),
+            signature: Vec::new(),
+        };
+        update.signature = crypto::sign(
+            &s.signing,
+            &s.config.group,
+            b"sender update",
+            &update.body(),
+        )
+        .unwrap();
+        s.session_control(4, era, update.id(), &update.encode())
+            .unwrap()
+            .encode()
+    };
+    let count = s.config.limits.pending_objects + 1;
+    let records: Vec<_> = (0..count)
+        .map(|n| forged(if n % 2 == 0 { u64::MAX } else { 0 }))
+        .collect();
+    for batch in records.chunks(64) {
+        let events = client.receive_batch(batch).unwrap();
+        let rejected = |e: &&Event| matches!(e, Event::Rejected { .. });
+        assert_eq!(events.iter().filter(rejected).count(), batch.len());
+    }
+    assert!(client.load().unwrap().1.pending.is_empty());
+}
+
+#[test]
+fn a_record_with_an_impossible_length_does_not_hold_up_its_batch() {
+    let (mut client, _, out) = pending_genesis(MemoryStore::default());
+    install(&mut client, &out);
+    let group = client.load().unwrap().1.config.group;
+    let good = |salt| {
+        let mut r = Record::new(group, 1, [0; 32], [salt; 32]);
+        r.first = vec![0; 16];
+        r
+    };
+    let mut bad = good(9).encode();
+    let end = bad.len();
+    bad[end - 4..].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(matches!(Record::decode(&bad), Err(Error::Limit)));
+    let (first, second) = (good(1), good(2));
+    let events = client
+        .receive_batch(&[first.encode(), bad, second.encode()])
+        .unwrap();
+    let rejected = |e: &&Event| matches!(e, Event::Rejected { .. });
+    assert_eq!(events.iter().filter(rejected).count(), 1);
+    let objects = client.load().unwrap().1.objects;
+    assert!(objects.contains_key(&first.id()) && objects.contains_key(&second.id()));
+}
