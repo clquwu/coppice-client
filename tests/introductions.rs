@@ -339,3 +339,15 @@ fn both_current_account_devices_authorize_introductions_and_peer_pins_survive_re
     assert!(inbox.retire(peer, 3, offer.id(&b), None, 1002).is_err());
     inbox.retire(peer, 3, offer.id(&b), None, 2001).unwrap();
 }
+
+#[test]
+fn an_offer_from_a_slightly_fast_clock_is_accepted() {
+    let (_, device, statement) = user(30);
+    let local = IntroductionAccount::new(&device, &statement).unwrap();
+    let mut inbox = IntroductionInbox::create(FaultStore::default(), local).unwrap();
+    let offer = inbox.prepare(local, reservation(), 1000).unwrap();
+    offer.verify(&statement, 1000 - 300).unwrap();
+    assert!(offer.verify(&statement, 1000 - 301).is_err());
+    offer.verify(&statement, 1999).unwrap();
+    assert!(offer.verify(&statement, 2000).is_err());
+}

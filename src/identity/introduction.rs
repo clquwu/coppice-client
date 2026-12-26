@@ -11,6 +11,8 @@ pub use inbox::{IntroductionInbox, IntroductionSlot, IntroductionState, OpenedIn
 pub const INTRODUCTION_SLOTS: u8 = 16;
 /// A receiving offer can remain valid for up to seven days.
 pub const MAX_OFFER_LIFETIME: u64 = 7 * 24 * 60 * 60;
+/// Clock difference tolerated between two devices, the same as for signed requests.
+const MAX_CLOCK_SKEW: u64 = 300;
 
 /// Public, device-signed offer for a single encrypted introduction.
 #[derive(Clone, Serialize, Deserialize)]
@@ -73,7 +75,7 @@ impl IntroductionOffer {
         if self.account != account.account_id()
             || self.revision == 0
             || self.revision > account.revision
-            || now < self.issued
+            || now.saturating_add(MAX_CLOCK_SKEW) < self.issued
             || now >= self.expires
         {
             return Err(Error::Unauthorized);
