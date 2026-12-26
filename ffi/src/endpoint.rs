@@ -334,6 +334,10 @@ pub enum Command {
         bytes: Bytes,
     },
     Retry,
+    RetainedEras,
+    ForgetEra {
+        era: Identifier,
+    },
     Flush,
     RefreshKeys,
     LocalMembership,
@@ -1351,6 +1355,20 @@ impl<K: KeyStore, T: Transport, A: MembershipService> Endpoint<K, T, A> {
             Command::PollDelivery => report(self.driver.poll_delivery()?),
             Command::Receive { bytes } => report(self.driver.receive(&bytes.0)?),
             Command::Retry => report(self.driver.retry()?),
+            Command::RetainedEras => {
+                let client = self.driver.client();
+                let mut eras = client.retained_eras()?;
+                eras.sort_by_key(|(_, sequence)| *sequence);
+                let eras: Vec<_> = eras
+                    .into_iter()
+                    .map(|(id, sequence)| json!({"id":Identifier(id),"sequence":sequence}))
+                    .collect();
+                json!({"limit":client.limits()?.retained_eras,"eras":eras})
+            }
+            Command::ForgetEra { era } => {
+                self.driver.client_mut().forget_era(era.0)?;
+                json!({})
+            }
             Command::Flush => report(self.driver.flush()?),
             Command::RefreshKeys => {
                 let (id, r) = self.driver.refresh_keys()?;

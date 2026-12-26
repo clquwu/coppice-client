@@ -3793,3 +3793,77 @@ fn extensionless_database_paths_do_not_self_lock_against_lease() {
     assert_eq!(ostatus, 0, "extensionless owner path must not self-lock: {oresult}");
     close(oh);
 }
+
+#[test]
+fn ffi_past_eras_can_be_listed_and_forgotten() {
+    let _serial = SERIAL.lock().unwrap();
+    let f = Fixture::new();
+    let a = f.opened(f.create(0, json!({"kind":"group"})));
+    let b = f.opened(f.create(1, json!({"kind":"group"})));
+    let clients = [a, b];
+    let ids: Vec<String> = clients.iter().map(|h| member(*h)).collect();
+    let plan = ok(a, json!({"op":"plan_inventory","members":ids}));
+    for producer in &ids {
+        for publisher in plan["publishers"].as_array().unwrap() {
+            let p_idx = ids
+                .iter()
+                .position(|m| m == publisher.as_str().unwrap())
+                .unwrap();
+            let offers: Vec<_> = clients.iter().map(|h| offer(*h)).collect();
+            let prov = ok(
+                clients[p_idx],
+                json!({
+                    "op":"provision_inventory",
+                    "plan":plan["plan"],
+                    "offers":offers,
+                    "producer":producer,
+                    "tickets":4
+                }),
+            );
+            for item in prov["deliveries"].as_array().unwrap() {
+                let r_idx = ids
+                    .iter()
+                    .position(|m| m == item["recipient"].as_str().unwrap())
+                    .unwrap();
+                ok(
+                    clients[r_idx],
+                    json!({"op":"accept_inventory","requests":[item["request"]]}),
+                );
+            }
+            for h in clients {
+                ok(h, json!({"op":"poll"}));
+            }
+        }
+    }
+    let retained = || ok(a, json!({"op":"retained_eras"}))["eras"].clone();
+    for _ in 0..3 {
+        ok(
+            a,
+            json!({"op":"change_members","members":ids,"policy":{"kind":"none"}}),
+        );
+        ok(b, json!({"op":"sync"}));
+    }
+    assert_eq!(ok(a, json!({"op":"retained_eras"}))["limit"], 8);
+    let before = retained();
+    let eras = before.as_array().unwrap();
+    assert!(eras.len() >= 2, "{before}");
+    assert!(eras
+        .windows(2)
+        .all(|w| w[0]["sequence"].as_u64() < w[1]["sequence"].as_u64()));
+
+    let oldest = eras[0]["id"].clone();
+    ok(a, json!({"op":"forget_era","era":oldest}));
+    assert_eq!(retained().as_array().unwrap(), &eras[1..]);
+    assert_ne!(call(a, json!({"op":"forget_era","era":oldest})).0, 0);
+
+    // The current era is untouched.
+    let sent = ok(
+        a,
+        json!({"op":"send","sequence":1,"bytes":hex::encode(b"after forgetting")}),
+    );
+    ok(b, json!({"op":"poll"}));
+    let page = ok(b, json!({"op":"messages","after":0,"limit":16}));
+    assert_eq!(page["messages"][0]["id"], sent["operation"]["message_id"]);
+    close(b);
+    close(a);
+}

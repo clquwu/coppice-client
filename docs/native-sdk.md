@@ -535,6 +535,7 @@ the pending proposal is gone succeeds.
 | `abandon_send` | Permanently abandon a `sequence` only before ciphertext commitment. |
 | `retire_sends` | Inclusive `through` watermark after the host durably resolves every earlier draft, including host-only cancellations with no SDK intent. Pending preparations/uploads refuse retirement. Unused covered sequences are permanently burned; repeating an earlier watermark is idempotent. |
 | `sync`, `poll`, `retry`, `flush`, `refresh_keys` | Bounded driver work/report. Schedule more work when reported; every network callback has a host deadline. |
+| `retained_eras`, `forget_era` | List past eras, oldest first, with the `limit`, and permanently abandon one by `era` ID. At the limit neither entering nor creating another era is possible, so poll until `mailbox_more` is false and then forget the oldest one in time. |
 | `receive` | Opaque network `bytes` → verified engine processing/report. |
 | `messages` | Durable `after` cursor and `limit` (1–32) → verified messages and next `after`. Pages contain at most 2 MiB of plaintext. Newly saved rows include a verified `era_sequence` and `retained` flag. Linked historical rows also carry `original_id`, the authenticated live ciphertext ID. |
 | `live_message` | Message `id` (32-byte hex) → `message`, with the same fields as a paged row, or `null`. Returns a verified row committed in the local live conversation. History-grant rows and unanchored writes are excluded. |
