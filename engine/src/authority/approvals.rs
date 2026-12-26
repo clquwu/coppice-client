@@ -122,6 +122,8 @@ impl Wire for ApprovalIntent {
         }
     }
 }
+/// How far time can step back without costing the permits, in seconds.
+const MAX_HELD_TIME: u64 = 60;
 struct RecordsV1 {
     magic: [u8; 8],
     now: u64,
@@ -263,11 +265,16 @@ impl<S: Store> StoredApprovals<S> {
         r.permits.remove(&commitment);
         self.save(rev, r)
     }
-    /// Advance trusted local time and remove expired permits. Rewind fails across restart.
+    /// Advance trusted local time and remove expired permits. A step back of up to a minute is
+    /// ignored. A larger one means that the clock was wrong before, or is wrong now, so it
+    /// revokes every permit instead of making one valid for longer. Intents and rejections stay.
     pub fn tick(&mut self, now: u64) -> Result<()> {
         let (rev, mut r) = self.load()?;
         if now < r.now {
-            return Err(Error::Conflict);
+            if r.now - now <= MAX_HELD_TIME {
+                return Ok(());
+            }
+            r.permits.clear();
         }
         r.now = now;
         r.permits.retain(|_, e| *e > now);
@@ -360,7 +367,7 @@ pub(super) fn fuzz_stateful(input: &[u8]) {
             }
             _ => {
                 if now > 0 {
-                    assert!(matches!(policy.tick(now - 1), Err(Error::Conflict)));
+                    policy.tick(now - 1).unwrap();
                 }
             }
         }
@@ -378,6 +385,30 @@ pub(super) fn fuzz_stateful(input: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_corrected_clock_revokes_permits_and_allows_new_ones() {
+        let mut policy = StoredApprovals::create(crate::MemoryStore::default()).unwrap();
+        let time = |policy: &StoredApprovals<_>| policy.load().unwrap().1.now;
+        // The clock is far ahead.
+        policy.tick(1_000_000).unwrap();
+        policy.permit([1; 32], 1_000_120).unwrap();
+        policy.reject([2; 32]).unwrap();
+        // A small step back neither fails nor extends the permit.
+        policy.tick(1_000_000 - 60).unwrap();
+        assert_eq!(time(&policy), 1_000_000);
+        // The correction ends it, also after a restart.
+        policy.tick(1_000).unwrap();
+        let mut policy = StoredApprovals::open(policy.into_store()).unwrap();
+        assert_eq!(time(&policy), 1_000);
+        let records = policy.load().unwrap().1;
+        assert!(records.permits.is_empty());
+        assert!(records.rejected.contains(&[2; 32]));
+        policy.permit([1; 32], 1_120).unwrap();
+        policy.tick(1_119).unwrap();
+        assert_eq!(policy.load().unwrap().1.permits.len(), 1);
+        policy.tick(1_120).unwrap();
+        assert!(policy.load().unwrap().1.permits.is_empty());
+    }
     #[test]
     fn legacy_permits_migrate_without_implicitly_approving_new_intents() {
         let mut store = crate::MemoryStore::default();

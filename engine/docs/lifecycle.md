@@ -217,7 +217,8 @@ A relay-supplied key is never a trust anchor.
 queues complete typed pending intents and denies unapproved mutations until a trusted
 application calls `permit(Approval::commitment(),
 expires)`. Exact retries reuse a permit; different intents fail. `revoke` removes
-it and `tick` advances trusted local time and expires old records without rewind.
+it and `tick` advances trusted local time and expires old records. If the time steps
+back by more than a minute, `tick` revokes all permits.
 The application must still perform its identity/authorization decision; possession
 of a signing key is not approval. `OwnerGovernance::approval_policy_mut` gives the
 trusted local UI access to its policy; it is never a public relay RPC.

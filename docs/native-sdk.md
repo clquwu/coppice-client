@@ -722,8 +722,9 @@ exact retries. Rejection is durable and suppresses requeueing; peer retries
 cannot reverse it. Local decision commands are not part of sealed governance RPC.
 
 The SDK reads the host wall clock before every journal authorization and decision;
-it never accepts a clock supplied by a peer or command. The journal witnesses its
-high-water mark, so clock rewind fails across reopen. Expiry therefore does not
+it never accepts a clock supplied by a peer or command. The journal witnesses the last
+time, also across reopen. A step back of up to a minute is ignored; a larger one, such as
+a corrected clock, revokes all permits, so approve again. Expiry therefore does not
 depend on the application remembering to tick. This is local device time, not a
 network freshness guarantee. An already issued certificate is not revoked by
 revoking its approval; subsequent device removal requires a new membership era.

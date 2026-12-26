@@ -99,7 +99,9 @@ fn durable_approvals_bind_exact_intents_and_trusted_time_across_restart() {
     approvals.authorize(Approval::Inventory(&setup)).unwrap();
     approvals.tick(9).unwrap();
     approvals.authorize(Approval::Inventory(&setup)).unwrap();
-    assert!(approvals.tick(8).is_err());
+    // A small step back does not extend the permit.
+    approvals.tick(8).unwrap();
+    approvals.permit([9; 32], 9).unwrap_err();
     approvals.tick(10).unwrap();
     assert!(approvals.authorize(Approval::Inventory(&setup)).is_err());
     approvals.permit(commitment, 20).unwrap();

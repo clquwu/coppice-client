@@ -226,8 +226,8 @@ impl<K: KeyStore> Journal<K> {
     }
 }
 
-/// Host wall clock, never a timestamp supplied by a peer or command. Its high
-/// water mark is witnessed by StoredApprovals; a rewind fails closed on restart.
+/// Host wall clock, never a timestamp supplied by a peer or command. StoredApprovals
+/// keeps the last one, so that a rewind can't make a permit valid for longer.
 fn trusted_now() -> Result<u64> {
     let now = crate::platform::since_epoch()?.as_secs();
     if now > 9_007_199_254_740_991 {
@@ -310,10 +310,15 @@ mod tests {
         journal.clock = || Ok(100);
         assert!(matches!(
             journal.authorize(Approval::Bootstrap(&intent)),
-            Err(Error::Conflict)
+            Err(Error::Unauthorized)
         ));
-        assert!(journal.decide(id, true, Some(102), false).is_err());
-        journal.clock = || Ok(101);
+        // The permit would be over already.
+        assert!(journal.decide(id, true, Some(101), false).is_err());
+        journal.decide(id, true, Some(102), false).unwrap();
+        journal.authorize(Approval::Bootstrap(&intent)).unwrap();
+        // A corrected clock revokes it, and allows new decisions.
+        journal.clock = || Ok(30);
+        assert!(journal.authorize(Approval::Bootstrap(&intent)).is_err());
         journal.decide(id, true, Some(102), false).unwrap();
         journal.authorize(Approval::Bootstrap(&intent)).unwrap();
         journal.revoke(id).unwrap();

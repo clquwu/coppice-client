@@ -79,8 +79,8 @@ its default fails closed.
 After independent application identity/authorization checks, call `permit(commitment,
 expires)` or `reject(commitment)` locally. Rejections suppress repeated queueing;
 permits authorize only the same exact semantic commitment, including immutable retries.
-`revoke` removes a permit. `tick` uses trusted local time, expires permits and rejects
-clock rewind. Neither peers nor relays can record approval decisions. Pending requests
+`revoke` removes a permit. `tick` uses trusted local time, expires permits and revokes
+all of them if the time steps back by more than a minute. Neither peers nor relays can record approval decisions. Pending requests
 are proposals; applications must authenticate identities independently before approval.
 
 Use `OwnerGovernance::approval_policy_mut` on its trusted worker, or wrap the policy
