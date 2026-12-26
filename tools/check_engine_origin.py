@@ -9,7 +9,7 @@ EXPECTED_CHANGES = {
     "build.rs", "src/archive.rs", "src/archive/objects_sqlite.rs", "src/client.rs", "src/client/pages.rs", "src/driver.rs", "src/lib.rs",
     "src/storage.rs", "src/storage/keys.rs", "src/storage/keys/apple.rs",
     "src/storage/sqlite.rs", "src/storage/sqlite/sections.rs", "tests/sqlite.rs",
-    "src/history.rs",
+    "src/history.rs", "src/ratchet.rs", "native/keychain.m",
     "src/network.rs", "src/concealed/proxy.rs", "tests/network.rs",
     "src/transport.rs", "src/replication.rs", "tests/driver.rs",
     "src/replication/sqlite.rs",
