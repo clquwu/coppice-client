@@ -1821,5 +1821,5 @@ fn report(r: DriverReport) -> Value {
         Event::Processed{id}=>json!({"kind":"processed","id":Identifier(id)}), Event::Fetch(_)=>json!({"kind":"dependency_required"}),
         Event::Rejected{id,..}=>json!({"kind":"rejected","id":Identifier(id)}),
     }).collect::<Vec<_>>();
-    json!({"events":events,"unavailable":r.unavailable.len(),"mailbox_more":r.mailbox_more,"io":{"uploaded":r.io.uploaded,"downloaded":r.io.downloaded,"requests":r.io.requests}})
+    json!({"events":events,"unavailable":r.unavailable.len(),"mailbox_more":r.mailbox_more,"upload_error":r.upload_error.as_ref().map(code),"io":{"uploaded":r.io.uploaded,"downloaded":r.io.downloaded,"requests":r.io.requests}})
 }

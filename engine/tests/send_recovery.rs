@@ -668,3 +668,44 @@ fn cancel_unuploaded_send_clears_live_and_archive_outbox_and_preserves_ratchet()
         .collect();
     assert_eq!(received, vec![b"second after cancel".as_slice()]);
 }
+
+#[test]
+fn a_failing_upload_does_not_hold_back_what_others_sent() {
+    let (alice, mut bob, _, delivery) = fixture();
+    let (client, transport, authority) = alice.into_parts();
+    let one_by_one = DriverOptions {
+        mailbox_page: 1,
+        ..DriverOptions::default()
+    };
+    let mut alice = Driver::new(client, transport, authority, one_by_one.clone()).unwrap();
+    for _ in 0..32 {
+        if !alice.poll().unwrap().mailbox_more {
+            break;
+        }
+    }
+    let received = |d: &Device| d.client().storage().0.lock().unwrap().store.messages().len();
+    for n in 1..=4 {
+        bob.send(&[n]).unwrap();
+    }
+    *delivery.fail.lock().unwrap() = true;
+    assert!(alice.send_once(100, b"queued").unwrap().upload.is_err());
+    let before = received(&alice);
+    // Each poll reads one more, also after a restart.
+    for n in 1..=2 {
+        let report = alice.poll_delivery().unwrap();
+        assert!(matches!(report.upload_error, Some(Error::Storage(_))));
+        assert_eq!(received(&alice), before + n);
+    }
+    let (client, transport, authority) = alice.into_parts();
+    let client = Client::open(client.into_store()).unwrap();
+    let mut alice = Driver::new(client, transport, authority, one_by_one).unwrap();
+    // `poll` returns the error, but has kept the page and its place.
+    for n in 3..=4 {
+        assert!(alice.poll().is_err());
+        assert_eq!(received(&alice), before + n);
+    }
+    assert!(alice.client().send_operation(100).unwrap().unwrap().upload_pending);
+    *delivery.fail.lock().unwrap() = false;
+    assert!(alice.poll_delivery().unwrap().upload_error.is_none());
+    assert!(!alice.client().send_operation(100).unwrap().unwrap().upload_pending);
+}

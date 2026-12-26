@@ -66,6 +66,8 @@ The relay sees both account and device addresses. Membership still requires appl
 
 Use the endpoint command `poll_delivery` to fetch mailbox pages and resolve dependencies through delivery with existing local keys. The driver verifies published heads and roster evidence before applying them. Records that need additional keys stay in the protected pending queue for a later sync. The separate `poll` command can also contact the owner while resolving dependencies.
 
+Both commands also upload queued ciphertext. If that fails, `poll_delivery` still succeeds, and its report has the error code in `upload_error`. The ciphertext stays queued. `poll` returns the error, after it has stored the page and its cursor.
+
 ## Signing application documents
 
 An account device can sign a value that another group member will forward. Call `sign_device_document` on the protected account handle with its current root-signed `statement` and a `document` containing `group`, `scope`, `revision` and `digest`. Use 32-byte lowercase hexadecimal identifiers and a positive revision. The application defines the canonical encoding of the value and the scope of each field.

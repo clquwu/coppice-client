@@ -72,6 +72,9 @@ pub struct DriverReport {
     /// poll even when every record was an already-seen retry and `events` is empty. False does not promise
     /// future delivery; asynchronous hosts must still poll when new traffic may arrive.
     pub mailbox_more: bool,
+    /// Set by `poll_delivery` if queued ciphertext could not be uploaded. What was received is
+    /// stored all the same, and the ciphertext stays queued for the next flush, send or poll.
+    pub upload_error: Option<Error>,
 }
 /// A durably prepared application send and the independent result of its upload attempt.
 /// An upload error must be retried with `send_once` and the same operation, or with `flush`.
@@ -177,11 +180,15 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
     fn flush_into(&mut self, report: &mut DriverReport) -> Result<()> {
         self.flush_outbox(report, self.client.history_scoped_outbox(None)?)
     }
-    fn flush_outbox(
+    fn flush_outbox(&mut self, report: &mut DriverReport, outbox: Vec<Outbound>) -> Result<()> {
+        self.upload_outbox(report, outbox)?
+    }
+    /// The inner result is what the transport said about the uploads, the outer one everything else.
+    fn upload_outbox(
         &mut self,
         report: &mut DriverReport,
         mut outbox: Vec<Outbound>,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         // Refusing a longer outbox would leave it stuck for good: nothing else ever empties it.
         outbox.truncate(self.options.upload_records.max(1));
         if let Some(registration) = self.client.delivery_registration()? {
@@ -189,7 +196,9 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
                 .iter()
                 .any(|o| o.authorization == registration.capability)
             {
-                self.transport.register(&registration)?;
+                if let Err(err) = self.transport.register(&registration) {
+                    return Ok(Err(err));
+                }
                 Self::account(
                     report,
                     registration.to_bytes().len(),
@@ -204,7 +213,7 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
                 if !accepted.is_empty() {
                     let _ = self.client.acknowledge_many(&accepted);
                 }
-                return Err(err);
+                return Ok(Err(err));
             }
             Self::account(report, out.to_bytes().len(), 0, self.options.download_bytes)?;
             accepted.push(out.id);
@@ -212,7 +221,7 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
         if !accepted.is_empty() {
             self.client.acknowledge_many(&accepted)?;
         }
-        Ok(())
+        Ok(Ok(()))
     }
     /// Publish only already committed immutable records, acknowledging successful durable writes.
     pub fn flush(&mut self) -> Result<DriverReport> {
@@ -614,7 +623,8 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
     }
     /// Read a delivery page using signed relay data and local keys. Records
     /// needing an owner or historical credentials remain in the durable pending
-    /// queue for normal sync; they cannot hold the delivery cursor back.
+    /// queue for normal sync; they cannot hold the delivery cursor back. Neither can a failed
+    /// upload, which is only named in the report.
     pub fn poll_delivery(&mut self) -> Result<DriverReport> {
         let mut report = DriverReport::default();
         self.poll_into(&mut report, false)?;
@@ -656,8 +666,14 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
             self.resolve_with_owner(events, report, false, allow_owner)?;
         }
         self.client.finish_inventory_maintenance()?;
-        self.flush_into(report)?;
+        // The records are stored by now. A replica that takes no uploads must not hold back
+        // what comes after this page.
         self.client.acknowledge_stream(stream, page.next_cursor)?;
+        if allow_owner {
+            return self.flush_into(report);
+        }
+        let outbox = self.client.history_scoped_outbox(None)?;
+        report.upload_error = self.upload_outbox(report, outbox)?.err();
         Ok(())
     }
     /// Retry unavailable dependencies/local replay work after transport or quota conditions change.
@@ -1369,6 +1385,7 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
     fn merge_report(&self, report: &mut DriverReport, other: DriverReport) -> Result<()> {
         report.events.extend(other.events);
         report.unavailable.extend(other.unavailable);
+        report.upload_error = report.upload_error.take().or(other.upload_error);
         report.io.uploaded = report
             .io
             .uploaded
