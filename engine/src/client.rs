@@ -2709,6 +2709,7 @@ impl<S: Store> Client<S> {
             let mut candidate = s.clone();
             let result = candidate.process(&record).and_then(|e| {
                 candidate.pending.remove(&record.id());
+                candidate.make_room(Some(record.id()));
                 candidate.check_limits()?;
                 Ok(e)
             });
@@ -2768,6 +2769,7 @@ impl<S: Store> Client<S> {
                 Err(e) => return Err(e),
             }
         }
+        s.make_room(None);
         s.retry_queue_budget(
             &mut events,
             s.config.limits.work_per_receive.saturating_sub(attempted),
@@ -3081,6 +3083,21 @@ impl State {
             return Err(Error::Missing(self.target.as_ref().unwrap().checkpoint));
         }
         Ok(())
+    }
+    /// Cached dependencies are stored before anything vouches for them, so a service can fill
+    /// the cache with objects that nobody asked for. They can all be fetched again: when they no
+    /// longer fit, the cache starts over with `keep` instead of refusing everything from now on.
+    fn make_room(&mut self, keep: Option<Id>) {
+        let l = &self.config.limits;
+        let records = || self.pending.values().chain(self.objects.values());
+        if self.pending.len() + self.objects.len() <= l.pending_objects
+            && records().map(|r| r.encode().len()).sum::<usize>() <= l.pending_bytes
+        {
+            return;
+        }
+        // Roster references were opened with this era's keys and are read again later.
+        self.objects
+            .retain(|id, r| r.kind == roster::REFERENCE || Some(*id) == keep);
     }
     fn check_limits(&self) -> Result<()> {
         let _metric = crate::metrics::Span::new("client.limits");

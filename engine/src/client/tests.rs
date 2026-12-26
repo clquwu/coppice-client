@@ -1550,3 +1550,28 @@ fn a_record_with_an_impossible_length_does_not_hold_up_its_batch() {
     let objects = client.load().unwrap().1.objects;
     assert!(objects.contains_key(&first.id()) && objects.contains_key(&second.id()));
 }
+
+#[test]
+fn unrequested_objects_cannot_block_a_client_for_good() {
+    let (mut client, _, out) = pending_genesis(MemoryStore::default());
+    let (group, most) = {
+        let s = client.load().unwrap().1;
+        (s.config.group, s.config.limits.pending_objects)
+    };
+    let junk: Vec<_> = (0..most + 40)
+        .map(|n| {
+            let mut r = Record::new(group, 1, [0; 32], crypto::hash(b"junk", &[&n.to_be_bytes()]));
+            r.first = vec![0; 16];
+            r.encode()
+        })
+        .collect();
+    for batch in junk.chunks(64) {
+        client.receive_batch(batch).unwrap();
+    }
+    assert!(client.load().unwrap().1.objects.len() <= most);
+    // Full to the last place, just before the client needs its first real dependencies.
+    let room = most - client.load().unwrap().1.objects.len();
+    client.receive_batch(&junk[..room.min(junk.len())]).unwrap();
+    install(&mut client, &out);
+    client.encrypt(b"still works").unwrap();
+}
