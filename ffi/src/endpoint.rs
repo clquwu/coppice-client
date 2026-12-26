@@ -338,6 +338,7 @@ pub enum Command {
     ForgetEra {
         era: Identifier,
     },
+    SkipMissing,
     Flush,
     Tick {
         seconds: u64,
@@ -1024,6 +1025,7 @@ impl<K: KeyStore, T: Transport, A: MembershipService> Endpoint<K, T, A> {
                 | Command::PollDelivery
                 | Command::Receive { .. }
                 | Command::Retry
+                | Command::SkipMissing
                 | Command::ObservedMembership
                 | Command::CurrentMembership
                 | Command::ResumeChange
@@ -1372,6 +1374,7 @@ impl<K: KeyStore, T: Transport, A: MembershipService> Endpoint<K, T, A> {
                 self.driver.client_mut().forget_era(era.0)?;
                 json!({})
             }
+            Command::SkipMissing => report(self.driver.skip_missing()?),
             Command::Flush => report(self.driver.flush()?),
             Command::Tick { seconds } => {
                 self.driver.client_mut().tick(seconds)?;

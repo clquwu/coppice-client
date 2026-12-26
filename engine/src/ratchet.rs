@@ -2,7 +2,7 @@ use crate::shared::{Map as BTreeMap, Set as BTreeSet};
 use crate::{
     codec::{args, Wire},
     crypto::{self, Secret},
-    model::{Checkpoint, Header, Update},
+    model::{Checkpoint, Header, Record, Update},
     Error, Id, Result,
 };
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,8 @@ impl Frontier {
         Ok(secret)
     }
 }
+/// Most messages of one sender that can be given up at once.
+const MAX_SKIP: u64 = 65_536;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Lane {
     pub init: Secret,
@@ -117,6 +119,24 @@ impl Lane {
         }
         Ok(self.step(ctx)?.1)
     }
+    /// Move past everything before `counter` that never arrived. Unlike `receive_key`, this keeps
+    /// only the keys of the newest `keep` missing messages, and gives up on older ones.
+    pub fn skip_to(&mut self, counter: u64, ctx: &[u8], now: u64, keep: usize) -> Result<()> {
+        // Another member can name any counter, so the work needs a bound.
+        if counter.saturating_sub(self.next) > MAX_SKIP {
+            return Err(Error::Malformed);
+        }
+        while self.next < counter {
+            let (c, k) = self.step(ctx)?;
+            if counter - c <= keep as u64 {
+                self.skipped.insert((self.generation, c), (k, now));
+            }
+        }
+        while self.skipped.len() > keep {
+            self.skipped.pop_first();
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Contribution {
@@ -147,6 +167,48 @@ impl Session {
             sender,
             b"application",
         ])
+    }
+    fn metadata_key(&self, id: &Id) -> Result<&Secret> {
+        if *id == self.checkpoint.id() {
+            return Ok(&self.metadata);
+        }
+        let contribution = self.contributions.get(id).ok_or(Error::Missing(*id))?;
+        Ok(&contribution.metadata)
+    }
+    /// The header of a message. Any member can write one, so it proves nothing about its sender.
+    pub fn open_header(&self, r: &Record) -> Result<Header> {
+        if self.checkpoint.id() != r.era {
+            return Err(Error::NeedsSync);
+        }
+        if r.metadata != r.key {
+            return Err(Error::Crypto);
+        }
+        let digest = crypto::hash(b"body ciphertext", &[&r.second]);
+        let header_ad = args(&[&r.public(), &digest]);
+        let plain = crypto::open_derived(
+            self.metadata_key(&r.key)?,
+            b"sender envelope",
+            &header_ad,
+            &r.first,
+        )?;
+        Header::decode(&plain.0)
+    }
+    /// A sender update whose signature `apply_update` still has to check.
+    pub fn open_update(&self, r: &Record) -> Result<Update> {
+        if self.checkpoint.id() != r.era {
+            return Err(Error::NeedsSync);
+        }
+        let plain = crypto::open_derived(
+            self.metadata_key(&r.metadata)?,
+            b"control envelope",
+            &r.public(),
+            &r.first,
+        )?;
+        let update = Update::decode(&plain.0)?;
+        if update.id() != r.key {
+            return Err(Error::Crypto);
+        }
+        Ok(update)
     }
     pub fn credential(&self, sender: &Id) -> Result<&crate::model::Credential> {
         self.checkpoint

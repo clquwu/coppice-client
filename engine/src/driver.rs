@@ -665,6 +665,16 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
         self.flush_into(&mut report)?;
         Ok(report)
     }
+    /// Read past messages that never arrived, see `Client::skip_missing`. Call this when every
+    /// replica answered and none had more, or when `poll` fails with `Limit` because the queue is
+    /// full of messages that wait. Like `poll_delivery`, this never contacts the owner.
+    pub fn skip_missing(&mut self) -> Result<DriverReport> {
+        let mut report = DriverReport::default();
+        let events = self.client.skip_missing()?;
+        self.resolve_with_owner(events, &mut report, false, false)?;
+        self.flush_into(&mut report)?;
+        Ok(report)
+    }
     /// Create fresh entropy without changing group membership. Publication, self-delivery and
     /// contribution installation are handled automatically.
     pub fn refresh_keys(&mut self) -> Result<(Id, DriverReport)> {

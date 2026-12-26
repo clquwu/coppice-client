@@ -510,6 +510,75 @@ fn skipped_key_limit_failure_keeps_authentic_messages_receivable() {
     net.ingest(&mut ds[1], &middle.bytes);
 }
 
+/// Two devices, and messages of the first one that the second one has not received.
+fn unread(n: usize) -> (Vec<Device>, Vec<Outbound>) {
+    let (mut auth, mut ds, mut net) = group(2);
+    let members = ids(&ds);
+    net.setup(&mut ds, &mut auth, 0, members[0], 3);
+    net.era(&mut ds, &mut auth, 0, &members);
+    let sent = (0..n)
+        .map(|i| {
+            let out = ds[0].encrypt(&(i as u32).to_be_bytes()).unwrap();
+            ds[0].acknowledge(out.id).unwrap();
+            out
+        })
+        .collect();
+    (ds, sent)
+}
+fn read(events: &[Event]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Message { plaintext, .. } => {
+                Some(u32::from_be_bytes(plaintext.as_slice().try_into().unwrap()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+#[test]
+fn a_long_absence_does_not_silence_a_sender_for_good() {
+    let (mut ds, sent) = unread(700);
+    let bob = &mut ds[1];
+    // The replica has deleted the first 400 by the time Bob is back.
+    let mut got = Vec::new();
+    let mut full = 0;
+    for page in sent[400..].chunks(64) {
+        let page: Vec<_> = page.iter().map(|o| o.bytes.clone()).collect();
+        let events = match bob.receive_batch(&page) {
+            Err(Error::Limit) => {
+                full += 1;
+                got.extend(read(&bob.skip_missing().unwrap()));
+                bob.receive_batch(&page).unwrap()
+            }
+            events => events.unwrap(),
+        };
+        got.extend(read(&events));
+    }
+    assert_eq!(full, 1);
+    assert_eq!(got, (400..700).collect::<Vec<_>>());
+    assert!(bob.skip_missing().unwrap().is_empty());
+    // The newest missing ones can still come late. For the others it is too late.
+    let late: Vec<_> = [143, 144, 399].map(|i: usize| sent[i].bytes.clone()).into();
+    assert_eq!(read(&bob.receive_batch(&late).unwrap()), [144, 399]);
+    assert!(bob.skip_missing().unwrap().is_empty());
+}
+#[test]
+fn many_single_losses_do_not_silence_a_sender_for_good() {
+    let (mut ds, sent) = unread(600);
+    let bob = &mut ds[1];
+    let kept: Vec<_> = sent.iter().skip(1).step_by(2).collect();
+    let mut got = Vec::new();
+    for page in kept.chunks(50) {
+        let page: Vec<_> = page.iter().map(|o| o.bytes.clone()).collect();
+        got.extend(read(&bob.receive_batch(&page).unwrap()));
+    }
+    // One key for each lost message, and no room for more.
+    assert_eq!(got.len(), 256);
+    got.extend(read(&bob.skip_missing().unwrap()));
+    assert_eq!(got, (0..600).skip(1).step_by(2).collect::<Vec<_>>());
+}
+
 #[test]
 fn a_joiner_fetches_old_public_cover_evidence_without_old_private_pools() {
     let (mut auth, mut ds, mut net) = group(3);

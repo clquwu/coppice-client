@@ -2823,6 +2823,38 @@ impl<S: Store> Client<S> {
         self.save_events(rev, &s, &events)?;
         Ok(events)
     }
+    /// Give up on messages that never arrived, so that later ones from the same senders can be read.
+    ///
+    /// A sender lane keeps keys for at most `Limits::skipped_per_sender` missing messages. Beyond
+    /// that, later messages wait in the queue, because the missing ones may still come. If they are
+    /// gone for good, for example because a replica deleted them during a long absence, nothing
+    /// else ever ends that wait, and a full queue also stops all others. Call this once every
+    /// replica has been read to its end, or when receiving fails with `Limit`. The newest
+    /// missing messages can still be read if they arrive after all, but older ones can't.
+    pub fn skip_missing(&mut self) -> Result<Vec<Event>> {
+        let (rev, mut s) = self.load()?;
+        let mut waiting: Vec<_> = s
+            .pending
+            .iter()
+            .filter_map(|(id, r)| {
+                let (_, generation, counter) = s.lane_position(r).ok()?;
+                Some((generation, counter, *id))
+            })
+            .collect();
+        if waiting.is_empty() {
+            return Ok(Vec::new());
+        }
+        // In each lane, the earliest first gives up the fewest.
+        waiting.sort();
+        let mut events = Vec::new();
+        for (_, _, id) in waiting {
+            s.skip_to_pending(id, &mut events);
+        }
+        s.retry_queue(&mut events);
+        normalize_events(&mut events, s.config.limits.lookups)?;
+        self.save_events(rev, &s, &events)?;
+        Ok(events)
+    }
     /// Explicitly abandon unread queued ciphertext and unused cached dependencies.
     /// This does not restore erased secrets or consumed counters.
     pub fn abandon_pending(&mut self) -> Result<()> {
@@ -3020,6 +3052,96 @@ impl State {
             if !progress {
                 break;
             }
+        }
+    }
+
+    /// The sender, generation and first counter that a queued message or update needs its lane at.
+    fn lane_position(&self, r: &Record) -> Result<(Id, u64, u64)> {
+        let session = self.lane_session(&r.era).ok_or(Error::NeedsSync)?;
+        match r.kind {
+            3 => session
+                .open_header(r)
+                .map(|h| (h.sender, h.generation, h.counter)),
+            4 => {
+                let u = session.open_update(r)?;
+                let end = if u.empty == 1 {
+                    0
+                } else {
+                    u.final_counter.checked_add(1).ok_or(Error::Malformed)?
+                };
+                let generation = u.generation.checked_sub(1).ok_or(Error::Malformed)?;
+                Ok((u.sender, generation, end))
+            }
+            _ => Err(Error::Malformed),
+        }
+    }
+    fn lane_session(&self, era: &Id) -> Option<&Session> {
+        self.session
+            .as_ref()
+            .filter(|s| s.checkpoint.id() == *era)
+            .or_else(|| self.past_sessions.get(era))
+    }
+    fn skip_lane(&mut self, r: &Record) -> Result<()> {
+        let (sender, generation, counter) = self.lane_position(r)?;
+        let all: usize = self
+            .session
+            .iter()
+            .chain(self.past_sessions.values())
+            .flat_map(|s| s.lanes.values())
+            .map(|l| l.skipped.len())
+            .sum();
+        let (now, limits) = (self.now, &self.config.limits);
+        let (most, most_global) = (limits.skipped_per_sender, limits.skipped_global);
+        let session = match self.session.as_mut() {
+            Some(s) if s.checkpoint.id() == r.era => s,
+            _ => self.past_sessions.get_mut(&r.era).ok_or(Error::NeedsSync)?,
+        };
+        let ctx = session.context(&sender);
+        let lane = session.lane(sender)?;
+        if lane.generation != generation {
+            return Ok(());
+        }
+        let others = all - lane.skipped.len();
+        lane.skip_to(
+            counter,
+            &ctx,
+            now,
+            most.min(most_global.saturating_sub(others)),
+        )
+    }
+    /// Process a queued record after giving up on what is missing before it. The lane only moves
+    /// when the record turns out to be authentic.
+    fn skip_to_pending(&mut self, id: Id, events: &mut Vec<Event>) {
+        let Some(r) = self.pending.get(&id).cloned() else {
+            return;
+        };
+        let mut tentative = self.clone();
+        let result = tentative.skip_lane(&r).and_then(|_| {
+            let e = tentative.process(&r)?;
+            tentative.pending.remove(&id);
+            tentative.check_limits()?;
+            Ok(e)
+        });
+        match result {
+            Ok(e) => {
+                *self = tentative;
+                events.extend(e);
+            }
+            Err(
+                e @ (Error::Crypto
+                | Error::Malformed
+                | Error::Unauthorized
+                | Error::Conflict
+                | Error::Replay),
+            ) => {
+                self.pending.remove(&id);
+                events.push(Event::Rejected {
+                    id,
+                    reason: e.to_string(),
+                });
+            }
+            // It waits for something else.
+            Err(_) => (),
         }
     }
 
@@ -3704,23 +3826,7 @@ impl State {
             3 => self.open_message(r),
             4 => {
                 let session = self.session.as_ref().ok_or(Error::NeedsSync)?;
-                if session.checkpoint.id() != r.era {
-                    return Err(Error::NeedsSync);
-                }
-                let base = if r.metadata == r.era {
-                    &session.metadata
-                } else {
-                    &session
-                        .contributions
-                        .get(&r.metadata)
-                        .ok_or(Error::Missing(r.metadata))?
-                        .metadata
-                };
-                let plain = crypto::open_derived(base, b"control envelope", &r.public(), &r.first)?;
-                let update = Update::decode(&plain.0)?;
-                if update.id() != r.key {
-                    return Err(Error::Crypto);
-                }
+                let update = session.open_update(r)?;
                 self.session.as_mut().unwrap().apply_update(
                     &update,
                     self.now,
@@ -4574,26 +4680,7 @@ impl State {
     }
     fn open_message(&mut self, r: &Record) -> Result<Vec<Event>> {
         let session = self.session.as_ref().ok_or(Error::NeedsSync)?;
-        if session.checkpoint.id() != r.era {
-            return Err(Error::NeedsSync);
-        }
-        if r.metadata != r.key {
-            return Err(Error::Crypto);
-        }
-        let metadata = if r.key == r.era {
-            &session.metadata
-        } else {
-            &session
-                .contributions
-                .get(&r.key)
-                .ok_or(Error::Missing(r.key))?
-                .metadata
-        };
-        let digest = crypto::hash(b"body ciphertext", &[&r.second]);
-        let header_ad = args(&[&r.public(), &digest]);
-        let header_plain =
-            crypto::open_derived(metadata, b"sender envelope", &header_ad, &r.first)?;
-        let h = Header::decode(&header_plain.0)?;
+        let h = session.open_header(r)?;
         let pk = session.credential(&h.sender)?.pk.clone();
         if h.update != [0; 32] && !session.updates.contains_key(&h.update) {
             return Err(Error::Missing(h.update));
