@@ -37,6 +37,8 @@ struct Delivery {
     inner: MemoryDelivery,
     fail: Arc<Mutex<bool>>,
     sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The name that the replica gives its stream, if any.
+    stream: Arc<Mutex<Id>>,
 }
 impl Transport for Delivery {
     fn register(&mut self, r: &DeliveryRegistration) -> Result<()> {
@@ -57,6 +59,19 @@ impl Transport for Delivery {
     fn poll(&mut self, f: &Fetch, cursor: u64, limit: usize) -> Result<DeliveryPage> {
         self.inner.poll(f, cursor, limit)
     }
+    fn poll_scoped(
+        &mut self,
+        mailbox: &Fetch,
+        cursors: &std::collections::BTreeMap<Id, u64>,
+        limit: usize,
+    ) -> Result<ScopedDeliveryPage> {
+        let stream = *self.stream.lock().unwrap();
+        let after = *cursors.get(&stream).unwrap_or(&0);
+        Ok(ScopedDeliveryPage {
+            stream,
+            page: self.inner.poll(mailbox, after, limit)?,
+        })
+    }
 }
 type Device = Driver<FaultStore, Delivery, Arc<Mutex<TrustedAuthority>>>;
 fn fixture() -> (Device, Device, FaultStore, Delivery) {
@@ -66,6 +81,7 @@ fn fixture() -> (Device, Device, FaultStore, Delivery) {
         inner: MemoryDelivery::default(),
         fail: Arc::default(),
         sent: Arc::default(),
+        stream: Arc::default(),
     };
     delivery
         .inner
@@ -156,6 +172,27 @@ fn an_outbox_longer_than_one_flush_is_uploaded_over_several() {
         .collect();
     read.sort();
     assert_eq!(read, [1, 2, 3, 4, 5]);
+}
+#[test]
+fn a_replica_that_keeps_renaming_its_stream_does_not_end_receiving() {
+    let (mut a, mut b, _, delivery) = fixture();
+    let mut read = Vec::new();
+    for n in 1..=100u8 {
+        *delivery.stream.lock().unwrap() = [n; 32];
+        if n % 40 == 0 {
+            a.send(&[n]).unwrap();
+        }
+        // Reopening shows that the saved state is valid too.
+        if n == 70 {
+            b = reopen(b);
+        }
+        for event in b.poll().unwrap().events {
+            if let Event::Message { plaintext, .. } = event {
+                read.push(plaintext[0]);
+            }
+        }
+    }
+    assert_eq!(read, [40, 80], "each message is read once");
 }
 #[test]
 fn interrupted_preparation_never_reencrypts_committed_operation() {
@@ -418,6 +455,7 @@ fn sqlite_reopen_recovers_exact_send_and_current_witness_rejects_old_database() 
         inner: MemoryDelivery::default(),
         fail: Arc::default(),
         sent: Arc::default(),
+        stream: Arc::default(),
     };
     delivery
         .inner

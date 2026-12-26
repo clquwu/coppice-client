@@ -35,6 +35,8 @@ pub(crate) use stateful::export_seed as export_fuzz_seed;
 #[cfg(feature = "fuzzing")]
 pub(crate) use stateful::run as fuzz_stateful;
 
+/// Delivery streams whose scan cursors are kept, including the unscoped one.
+const MAX_DELIVERY_STREAMS: usize = 64;
 /// Endpoint resource budgets. Exceeding a budget defers work without weakening delivery.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Limits {
@@ -3229,7 +3231,8 @@ impl State {
         if self.retired_catalogs.len() + self.completed_inventory_work.len() > l.ticket_references {
             return Err(Error::Limit);
         }
-        if self.mailbox_cursors.len() + usize::from(self.mailbox_cursor != 0) > 64 {
+        if self.mailbox_cursors.len() + usize::from(self.mailbox_cursor != 0) > MAX_DELIVERY_STREAMS
+        {
             return Err(Error::Limit);
         }
         if self.enrollment_reserves.len() > 256
@@ -5159,6 +5162,18 @@ impl<S: Store> Client<S> {
             return Ok(());
         }
         s.mailbox_cursors.insert(stream, cursor);
+        // A replica names its own stream, so one that keeps changing the name must not use up the
+        // room for all others. Reading a forgotten stream again is safe: replay markers are kept.
+        while s.mailbox_cursors.len() + usize::from(s.mailbox_cursor != 0) > MAX_DELIVERY_STREAMS {
+            let least = s
+                .mailbox_cursors
+                .iter()
+                .filter(|(other, _)| **other != stream)
+                .min_by_key(|(_, cursor)| **cursor)
+                .map(|(other, _)| *other)
+                .ok_or(Error::Limit)?;
+            s.mailbox_cursors.remove(&least);
+        }
         self.save(rev, &s)
     }
     pub(crate) fn acknowledge_mailbox(&mut self, cursor: u64) -> Result<()> {
