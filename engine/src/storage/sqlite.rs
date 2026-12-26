@@ -367,7 +367,7 @@ impl<W: RollbackWitness> SqliteStore<W> {
         let lock = wasm::FileLock::acquire(&lock_path)?;
         let connection = Connection::open(path).map_err(storage)?;
         connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; CREATE TABLE IF NOT EXISTS metadata(name TEXT PRIMARY KEY,value BLOB NOT NULL); CREATE TABLE IF NOT EXISTS snapshots(revision INTEGER PRIMARY KEY,nonce BLOB NOT NULL,ciphertext BLOB NOT NULL,digest BLOB NOT NULL); CREATE TABLE IF NOT EXISTS messages(id BLOB NOT NULL,historical INTEGER NOT NULL,revision INTEGER NOT NULL,nonce BLOB NOT NULL,ciphertext BLOB NOT NULL,PRIMARY KEY(id,historical));").map_err(storage)?;
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS snapshot_blocks(id BLOB PRIMARY KEY,nonce BLOB NOT NULL,ciphertext BLOB NOT NULL);").map_err(storage)?;
+        connection.execute_batch("CREATE TABLE IF NOT EXISTS snapshot_blocks(id BLOB PRIMARY KEY,nonce BLOB NOT NULL,ciphertext BLOB NOT NULL); CREATE INDEX IF NOT EXISTS messages_revision ON messages(revision);").map_err(storage)?;
         let has_format = {
             let mut statement = connection
                 .prepare("PRAGMA table_info(snapshots)")
@@ -569,7 +569,7 @@ impl<W: RollbackWitness> SqliteStore<W> {
             return Err(Error::Limit);
         }
         let anchor = self.current_anchor()?.ok_or(Error::State)?;
-        let mut statement=self.connection.prepare("SELECT rowid,id,historical,revision,nonce,ciphertext FROM messages WHERE rowid>?1 AND revision<=?2 ORDER BY rowid LIMIT ?3").map_err(storage)?;
+        let mut statement = self.connection.prepare(MESSAGE_PAGE).map_err(storage)?;
         let mut rows = statement
             .query(params![after, revision(anchor.revision)?, limit as i64])
             .map_err(storage)?;
@@ -1002,6 +1002,9 @@ mod wasm {
     }
 }
 
+/// The `+` keeps paging on the row ID instead of the revision index.
+const MESSAGE_PAGE: &str = "SELECT rowid,id,historical,revision,nonce,ciphertext FROM messages WHERE rowid>?1 AND +revision<=?2 ORDER BY rowid LIMIT ?3";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1136,5 +1139,28 @@ mod tests {
             store.load().unwrap().unwrap().bytes.as_slice(),
             b"changed private state"
         );
+    }
+
+    #[test]
+    fn commits_and_paging_never_scan_the_message_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            SqliteStore::open(dir.path().join("plan"), MemoryWitness::default(), [9; 32]).unwrap();
+        let plan = |sql: &str, values: &[i64]| -> String {
+            let mut statement = store
+                .connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap();
+            let mut rows = statement.query(rusqlite::params_from_iter(values)).unwrap();
+            let mut details = String::new();
+            while let Some(row) = rows.next().unwrap() {
+                details.push_str(&row.get::<_, String>(3).unwrap());
+            }
+            details
+        };
+        let cleanup = plan("DELETE FROM messages WHERE revision>?1", &[1]);
+        assert!(cleanup.contains("messages_revision"), "{cleanup}");
+        let page = plan(MESSAGE_PAGE, &[0, 1, 16]);
+        assert!(page.contains("INTEGER PRIMARY KEY"), "{page}");
     }
 }
