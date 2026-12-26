@@ -13,7 +13,7 @@ pub struct DriverOptions {
     pub operations: usize,
     /// Maximum response bytes accepted during a call, including control and plaintext frames.
     pub download_bytes: usize,
-    /// Maximum outgoing records uploaded by one flush.
+    /// Maximum outgoing records uploaded by one flush, at least one. Later calls upload the rest.
     pub upload_records: usize,
     /// Maximum mailbox records processed by one poll.
     pub mailbox_page: usize,
@@ -177,10 +177,13 @@ impl<S: Store, T: Transport, A: MembershipService> Driver<S, T, A> {
     fn flush_into(&mut self, report: &mut DriverReport) -> Result<()> {
         self.flush_outbox(report, self.client.history_scoped_outbox(None)?)
     }
-    fn flush_outbox(&mut self, report: &mut DriverReport, outbox: Vec<Outbound>) -> Result<()> {
-        if outbox.len() > self.options.upload_records {
-            return Err(Error::Limit);
-        }
+    fn flush_outbox(
+        &mut self,
+        report: &mut DriverReport,
+        mut outbox: Vec<Outbound>,
+    ) -> Result<()> {
+        // Refusing a longer outbox would leave it stuck for good: nothing else ever empties it.
+        outbox.truncate(self.options.upload_records.max(1));
         if let Some(registration) = self.client.delivery_registration()? {
             if outbox
                 .iter()

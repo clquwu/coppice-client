@@ -121,6 +121,43 @@ fn reopen(d: Device) -> Device {
     .unwrap()
 }
 #[test]
+fn an_outbox_longer_than_one_flush_is_uploaded_over_several() {
+    let (a, mut b, _, delivery) = fixture();
+    let (client, transport, authority) = a.into_parts();
+    let options = DriverOptions {
+        upload_records: 2,
+        ..DriverOptions::default()
+    };
+    let mut a = Driver::new(client, transport, authority, options).unwrap();
+    *delivery.fail.lock().unwrap() = true;
+    for sequence in 1..=5 {
+        let attempt = a.send_once(sequence, &[sequence as u8]).unwrap();
+        assert!(attempt.upload.is_err());
+    }
+    let waiting = a.client().outbox().unwrap().len();
+    assert!(waiting >= 5);
+
+    *delivery.fail.lock().unwrap() = false;
+    for left in (0..waiting).rev().skip(1).step_by(2) {
+        a.flush().unwrap();
+        assert_eq!(a.client().outbox().unwrap().len(), left);
+    }
+    a.poll().unwrap();
+    assert!(a.client().outbox().unwrap().is_empty());
+    let mut read: Vec<_> = b
+        .poll()
+        .unwrap()
+        .events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Message { plaintext, .. } => Some(plaintext[0]),
+            _ => None,
+        })
+        .collect();
+    read.sort();
+    assert_eq!(read, [1, 2, 3, 4, 5]);
+}
+#[test]
 fn interrupted_preparation_never_reencrypts_committed_operation() {
     // Intent, counter reservation, then atomic operation/outbox/history commitment.
     for at in 1..=3 {
